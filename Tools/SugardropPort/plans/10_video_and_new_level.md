@@ -123,3 +123,49 @@ python3 modgen/build.py                       # props, levels, scripts, sky dome
 python3 placeholder_gen/make_data.py /home/user/overgrowth-engine/og/Data
 bash /home/user/overgrowth-engine/tools/editor_video.sh
 ```
+
+## 8. Prop material root cause (resolved 2026-12-21)
+
+§4 above was a **misdiagnosis**: the colour maps *were* reaching the shader. A debug probe
+(`out_color = vec4(colormap.xyz, 1.0); return;` right after `vec4 colormap = texture(tex0,
+base_tex_coords);` in the non-particle branch of `Data/GLSL/envobject.frag`) rendered the
+courtyard in full vivid pastel, so the PNG → converted-DDS → sampler path is healthy. The
+`shaders.cpp: 912 … outside the normal range` lines are the detail-object batch path only
+and are harmless.
+
+Real cause — two separate defects in `sugardrop-saga/modgen/`:
+
+1. **Colour-map alpha is the engine's specular mask.** `envobject.frag` does
+   `float spec_amount = colormap.a; spec_amount = GammaCorrectFloat(spec_amount);` and then
+   `vec3 color = mix(diffuse_color * colormap.xyz, spec_color, spec_amount);`. Our colour
+   maps were RGB PNGs (alpha reads 1.0) → `spec_amount = 1.0` → the mix returns pure
+   `spec_color`, i.e. the sky reflection cubemap. That is why every prop rendered as a
+   washed-out white/grey mirror and why changing the PNG colours had no visible effect.
+   **Fix:** `make_color_map` always writes RGBA with `alpha = 46` (a `specular` parameter)
+   for opaque materials — matte pastel plastic. Opaque maps regenerated; DDS caches
+   cleared.
+2. **Normal maps were far too strong.** `make_normal_map` scaled the height gradient by
+   `strength * size * 0.08`, which for the `candy`/`stripes` sine pattern pushed texel
+   slopes to ~70°. **Fix:** normalise the gradient field to a max slope of
+   `0.22 * strength` (~12°), and write alpha = 0 (the shader also uses the normal-map alpha
+   as the instance-tint weight, so 0 lets the object's own colour map win).
+
+Follow-on found while verifying: the **ambient light collapsed**. `Source/Editors/sky_editor.cpp`
+`ScaleSun()` sets `primary_light.intensity` from the sun's solid angle
+(`tan(SunAngularRad)² · 90.5`), and the shader's `GetAmbientMultiplier() = 1.5 − 0.5·intensity`.
+At `SunAngularRad 0.045` the brightness is 0.184 → intensity **2.87** → ambient multiplier
+**0.067**, so any face not facing the sun rendered near-black. **Fix:** `level_header()` in
+`modgen/build.py` now emits `SunAngularRad 0.13` (brightness 1.55, intensity 1.0, ambient
+multiplier 1.0 — the neutral point) and `HDR White point 1.25` to keep overall luminance in
+the same range now that the sun is gentler. Regenerated all five level XMLs (`sugardrop_*.xml`,
+`sugardrop_courtyard_engine.xml`, `sugardrop_meadow_engine.xml` unchanged — it still carries
+the hand-tuned 1.6).
+
+Verified: `shots/texfix1.png` (materials only) and `shots/sun013_wp125.png` (materials + sun):
+viewport mean luminance 0.625, mean saturation 0.227 (was 0.111 with grey mirrors), dark
+pixels 0.02 %. Colours now match the source PNGs — pink candy floor (218,154,198), mint
+block (84,144,113), plum jelly wall (137,74,109), cake ring (138,129,79).
+
+The `shaders.cpp: 912` note in §4 stays as a known-cosmetic warning; nothing in the engine
+tree was modified for this fix (the temporary `envobject.frag` probes were reverted; the
+tree is clean apart from untracked `Data/Temp/`).
