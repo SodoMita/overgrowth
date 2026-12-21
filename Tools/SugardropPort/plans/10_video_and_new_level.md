@@ -221,3 +221,8 @@ replacement `GtkFileDialog` is async-only — which would force the 19 blocking 
 call sites (9 inside ImGui draw code) into a state machine. An ImGui-based picker has the
 same async problem plus a file-browser widget to write from scratch; it is the right move
 only if GTK is to be dropped entirely.
+
+**Merged:** `ouruin` fast-forwarded to `sdlop-port` at `3c22c8e7` (2026-12-21), so the
+SDLop port, placeholder data, port notes and the GTK 3 switch are all on `ouruin`.
+`main` still lacks `ouruin` (2 commits ahead: PR #159, an ARM crash-header fix); it can take
+a trivial merge later.
