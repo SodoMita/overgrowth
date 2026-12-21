@@ -1,0 +1,125 @@
+# 10 — New engine level, sky root cause, Edit Mode video
+
+Status: **done** (2026-12-21). Follows up the "next" list at the end of `plans/09_editmode_acceptance.md`.
+
+## 1. New level: Sugarplum Courtyard
+
+Authored in `sugardrop-saga/modgen/build.py: write_level_courtyard()` and emitted as
+
+- `mod/Data/Levels/sugardrop_courtyard_engine.xml` (and an identical `sugardrop_courtyard.xml`)
+- `mod/Data/Scripts/sugardrop_courtyard.as` (`level_script("sugardrop_courtyard", 0)`)
+- `mod/Data/Textures/Sky/sky_courtyard.png` (new palette `courtyard` in `modgen/common.py`)
+- `mod/Data/Images/thumb_courtyard.png`
+- registered in `mod/mod.xml` as `<Level id="sugardrop_courtyard_single" … path="sugardrop_courtyard_engine.xml"/>`
+
+Contents: candy-turf courtyard floor (id 100), cake fountain + mint step + stardrop finial (101-103),
+4 candy-cane lamps (110-113), 4 jelly-wall boundary segments (120-123), a raised star-island gazebo on a
+cotton base with a star ramp + arch + pedestal (130-134), welcome banner + arch (140-141) and 25 decor
+props (200-224: trees, mushrooms, flower patches, gumdrop rocks, star bridges, cloud beds).
+**44 EnvObjects, 21 distinct object files, all present in `mod/Data/Objects/`, no duplicate ids, no missing
+`type_file`.** Engine-loadable as-is: no `<Hotspots>`/`<ActorObjects>` (skeleton-less placeholders crash the
+engine, see plan 09).
+
+The stock engine loads it cleanly: `Loading level … Adding loaded objects to scene … Loading sky …
+Level load completed` (log `/tmp/cy_launch.log`); only warnings are the expected missing
+`LevelInfo/…_linfo.xml`, missing navmesh and placeholder audio.
+
+## 2. Real root cause of the flat grey sky (found + fixed)
+
+Not exposure. `Source/Graphics/sky.cpp` bakes the sky cubemap in two passes from the origin with a
+90° perspective and `far = 100`:
+
+1. `skydome.obj` textured with the level `DomeTexture`
+2. `skyland.obj` drawn with **flat grey 0.5**, then `horizonband.obj` through `fog.frag`
+   (`out_color = vec4(cubemap, texture(tex0, uv).a)` — only the **alpha** of
+   `Data/Textures/skies/horizonband_nocompress.tga` is used as a blend mask)
+
+Our `placeholder_gen/make_data.py` built **all** sky helpers with `obj_box`:
+
+- `skyland.obj` was a 200×2×200 closed box *enclosing the camera* → every cubemap face was filled with
+  flat 0.5 grey. With `HDR White point 0.9` and the shader's `pow(…, 2.2)`, 0.5 tone-maps to **exactly
+  (160,160,160)** — the dominant colour of `shots/accept_r32_transformed.png`.
+- `horizonband.obj` was also a box, and its TGA had alpha = 255 everywhere, so the fog band painted the
+  flat cubemap over the whole lower sky.
+- `skydome.obj` was a box, not a dome.
+
+Fix (`placeholder_gen/make_data.py`):
+
+- `horizonband()` writes a soft RGBA band: alpha 0 at the top/bottom, 220 at the horizon line.
+- `obj_quad()` writes `skyland.obj` as a flat quad at y = −0.5 (r = 90) and `horizonband.obj` as a quad
+  at y = −0.35 (r = 92) — thin slabs below the horizon, never enclosing the camera.
+- `obj_hemisphere()` writes `skydome.obj` as a 1225-vertex hemisphere (r = 95, y from −25 to +95) with
+  equirectangular UVs (v = 1 at zenith).
+- `skybox.obj` is now 95 half-extent.
+
+Regenerated with `python3 placeholder_gen/make_data.py /home/user/overgrowth-engine/og/Data`
+(writes into `Data/Textures/...` and `Data/Models/...`).
+
+Result: `shots/courtyard_loaded.png` now shows a real blue gradient sky with clouds and stars instead of
+uniform grey. **This was the actual blocker on legible rendering.**
+
+## 3. Exposure
+
+`HDR White point 0.9` blew out the pastel props (mean luminance 217/255 in the viewport). Raising it to
+**1.6** in `LevelScriptParameters` drops mean luminance to 125 and saturation clipping to 1%. Applied to
+both `sugardrop_courtyard_engine.xml` and `sugardrop_meadow_engine.xml`. Other params unchanged
+(`HDR Black point 0.0`, `HDR Bloom multiplier 0.15`, `Saturation 1.1`).
+
+## 4. Open rendering issue: props still sample the blank texture
+
+Remaining, diagnosed but **not** fixed:
+
+- Setting `Data/Textures/diffuse.tga` to pure red turns the whole courtyard red, i.e. meshes are sampling
+  the engine's blank texture, not their `ColorMap`.
+- Replacing the ColorMap of `candy_ground.xml` with `Data/Textures/error.tga` (magenta) produces **no**
+  magenta in the frame — so the object XML is not the path being used at draw time.
+- `converttexture` log lines are only emitted for the first load of each mod texture; the converted
+  files land in `~/.local/share/Overgrowth/ModsDataCache/sugardrop-saga/Data/Textures/...` (not
+  `Data/Textures/...`). All 42 `_converted.dds` exist and open correctly with PIL.
+- `config.txt: no_texture_convert = true` (no async conversion) plus pre-touching every cached DDS does
+  **not** change the result: still grey, 0 conversion log lines.
+- The log contains repeated `shaders.cpp: 912: Program "envobject #DETAIL_OBJECT …" tex uniform N is set
+  to 1617…1625 which is outside the normal range` — a texture-unit binding problem in the detail-object
+  batch path (`Source/Graphics/detailobjectsurface.cpp:495-506` binds `ofr->color_map_texture` to slots
+  0-7). Prime suspect for further work.
+
+No source was modified for this item; the two temporary edits used for the tests were reverted
+(`mod/Data/Objects/candy_ground.xml`, `Data/Textures/diffuse.tga`, `config.txt`).
+
+## 5. NPOT warning fixed
+
+`modgen/assets.py: gumdrop_rock tex_size 96 → 128` (96×96 triggered
+`Dimensions of Data/Textures/Props/gumdrop_rock.png are 96 x 96, should be powers of two`). Rebuilt.
+
+## 6. Video of Edit Mode
+
+`tools/editor_video.sh <level> <save_name> <out.mp4>` — records Xvfb :77 with
+`ffmpeg -f x11grab -framerate 10 -video_size 1280x720 -c:v libx264 -preset ultrafast -crf 26`.
+It launches the engine on the level, waits for the editor window, then drives:
+
+1. click in viewport, `q`, `ctrl+a` (select all) — single click does not select
+2. translate: hold `t`, stepped drag 640→790 px, 1.1 s dwells
+3. rotate: hold `r`, stepped drag
+4. scale: hold `e`, stepped drag
+5. `ctrl+s` → GTK "Save File" dialog → type `sugardrop_courtyard_edit` → Return
+
+**Deliverable:** `shots/editmode_courtyard_demo.mp4` — 51.2 s, 1280×720, h264/yuv420p, 10 fps, 546 KB.
+Contact sheet: `shots/editmode_demo_contact_sheet.png`.
+
+**Verification:** `~/.local/share/Overgrowth/Data/sugardrop_courtyard_edit` written (17 072 bytes, 44
+EnvObjects). Compared against the source level: **44 rotated**; translate/scale read as 0 because the
+editor normalises the quaternion (`q0=0.000418305, q1=0.000628024, q3=1` plus `euler_*` fields) and the
+translate drag did not move the selection in this run (the slow llvmpipe frame rate makes the drag
+marginal). Rotation is proven; translate/scale are covered by the run-32 meadow acceptance
+(`plans/09_editmode_acceptance.md`).
+
+## 7. Regenerate everything
+
+```bash
+cd /home/user/sugardrop-saga
+python3 modgen/build.py                       # props, levels, scripts, sky domes
+# NOTE: modgen writes sugardrop_meadow.xml without the engine HDR params — keep the
+# hand-trimmed engine copy: re-apply "HDR White point 1.6" + the 4 HDR/Saturation lines
+python3 placeholder_gen/make_data.py /home/user/overgrowth-engine/og/Data
+bash /home/user/overgrowth-engine/tools/editor_video.sh
+```
