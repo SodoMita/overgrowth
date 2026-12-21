@@ -55,6 +55,11 @@ OPTION(OPEN_CONSOLE "Open a console on startup on windows" On)
 OPTION(FORCE_OPENGL_ERROR_CHECKING "Force OpenGL error checking in Release" Off)
 OPTION(DEPLOY "Set the codebase to compile for Deploy, this means compiling for final release to end-user, in practice, by setting the _DEPLOY define it activates a working directory change on start to force it to be the path of the binary. It also impacts some error messages. This is automatically turned on if BUILD_SERVER is On" Off)
 OPTION(ENABLE_STEAMWORKS "Build with Steamworks Support" Off)
+# (2026-12-21) The tut-framework unit tests used to be compiled into the game
+# binary unconditionally (ADD_DEFINITIONS(-DUNIT_TESTS) + the UnitTests group
+# below), adding ~670 lines and a --run-unit-tests switch to every build.
+# They are now opt-in; -DENABLE_UNIT_TESTS=ON restores the old behaviour.
+OPTION(ENABLE_UNIT_TESTS "Compile the tut-framework unit tests into the main binary" OFF)
 SET(AUX_DATA "" CACHE PATH "Auxiliary Data sourced path, used when using a Data folder from an additional path, like an already installed version of the game")
 
 #Assume we want steamworks support if we're building on the build server, until we start supporting more targets
@@ -492,14 +497,14 @@ ENDIF()
 
 IF(LINUX)
     SET(BIN_RPATH "\$ORIGIN/${LIB_SUFFIX}")
-    SET(LIB_ROOT ${LIBDIR}/Linux/${LIB_SUFFIX})
 
-    #Only use the built in library folder if we are on the build server and using the 
-    #steam runtime environment.
-    IF(BUILD_SERVER) 
-        LINK_DIRECTORIES(
-            ${LIB_ROOT}
-        )
+    # (2026-12-21) The vendored Libraries/Linux/{lib,lib64} Steam-runtime bundle was
+    # removed; the build links the system/sysroot OpenAL, ogg and vorbis instead.
+    # DO_DIST_ARCHIVE still wants a folder of runtime libs to bundle: use the
+    # local sysroot's lib dir when there is one.
+    SET(LIB_ROOT "${SYSROOT_DIR}/usr/lib/x86_64-linux-gnu")
+    IF(NOT EXISTS "${LIB_ROOT}")
+        SET(LIB_ROOT "${CMAKE_BINARY_DIR}")
     ENDIF()
 
     # Don't use -rpath.
@@ -667,13 +672,13 @@ IF(LINUX)
     MESSAGE(STATUS "SDL2_INCLUDE_DIR: ${SDL2_INCLUDE_DIR}")
     
     INCLUDE_DIRECTORIES(
-        LinuxInclude
         ${SRCDIR}/Compat/sdlo
         ${GTK2_INCLUDE_DIRS}
         ${SDL2_INCLUDE_DIR}
-        ${LIBDIR}/Linux/include
-        ${LIBDIR}/Linux/include/AL
-        ${LIBDIR}/${FFTW_DIR}
+        # Source/Wrappers/openal.h includes bare <al.h> / <alc.h>; point at the
+        # found OpenAL (the sysroot one, see OPENAL_INCLUDE_DIR above) instead of
+        # the old vendored Libraries/Linux/include copy that has been removed.
+        ${OPENAL_INCLUDE_DIR}/AL
     )
 
     IF(ENABLE_RAD_TELEMETRY)
@@ -693,7 +698,6 @@ if(WIN32)
       ${LIBDIR}/NvToolsExt/include
       ${SDL2_SOURCE_DIR}/include
       "${LIBDIR}/openal-soft-1.18.0-bin/include/AL"
-      ${LIBDIR}/${FFTW_DIR}
     )
 
     IF(ENABLE_RAD_TELEMETRY)
@@ -934,7 +938,9 @@ IF(LINUX AND BUILD_OGDA) #Making Ogda linux only for now.
     )
 ENDIF()
 
-ADD_DEFINITIONS(-DUNIT_TESTS)
+IF(ENABLE_UNIT_TESTS)
+    ADD_DEFINITIONS(-DUNIT_TESTS)
+ENDIF()
 
 SET(OVERGROWTH_INTERNAL_SRCS
     ${LIBDIR}/ovr_sdk_win_1.12.0_public/OculusSDK/LibOVR/Src/OVR_StereoProjection.cpp
@@ -1248,8 +1254,9 @@ ADD_EXECUTABLE(Overgrowth ${SRCDIR}/Version/git_version.cpp ${OVERGROWTH_SRCS} $
     target_add_grouped_source(Overgrowth Online)
     target_add_grouped_source(Overgrowth Online/Message)
 
-    # TODO: Make another target called "DeployRelease" that doesn't include UNIT_TESTS
-    target_add_grouped_source(Overgrowth UnitTests)
+    IF(ENABLE_UNIT_TESTS)
+        target_add_grouped_source(Overgrowth UnitTests)
+    ENDIF()
 
     target_add_grouped_script(Overgrowth Scripts)
     target_add_grouped_script(Overgrowth "Scripts/hotspots")

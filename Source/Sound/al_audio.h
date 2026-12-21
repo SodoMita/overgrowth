@@ -73,15 +73,6 @@ class SimpleFIRFilter : public AudioFilter {
     void Apply(AudioBufferData &abd, std::vector<int16_t> *output_new = NULL) override;
 };
 
-/*
-class FFTConvolutionFilter : public AudioFilter {
-    std::vector<float> filter;
-public:
-    bool Load(const std::string &path);
-    void Apply( AudioBufferData &abd, std::vector<int16_t> *output_new = NULL);
-};
-*/
-
 class alAudio;
 
 /**

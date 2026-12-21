@@ -226,3 +226,61 @@ only if GTK is to be dropped entirely.
 SDLop port, placeholder data, port notes and the GTK 3 switch are all on `ouruin`.
 `main` still lacks `ouruin` (2 commits ahead: PR #159, an ARM crash-header fix); it can take
 a trivial merge later.
+
+## 10. Dead-dependency cleanup (2026-12-21)
+
+Removed only what nothing in the Linux build references; every removal was re-checked
+with a grep over `Projects/CMakeLists.txt` + `Source/` + `Tools/` first, and the affected
+translation units were recompiled afterwards.
+
+`git rm -r` (523 files):
+
+| Path | Was |
+|---|---|
+| `Libraries/Linux/` (23 MB) | 2013 Steam-runtime prebuilts (`libalut`, `libopenal 1.16`, `libudev 0.13`, `libffmpegsumo`, `libsteam_api`, a `git` binary) plus `include/{AL,ogg,vorbis}` headers. Nothing linked it; only `include/AL` supplied `<al.h>`/`<alc.h>` |
+| `Libraries/qhull_git_22feb2012/` (3.6 MB) | never referenced by CMake or Source |
+| `Libraries/jsoncpp-0.y.z/` (1.5 MB) | redundant: `Source/JSON/jsoncpp.cpp` is the amalgamated copy and is what compiles |
+| `Libraries/OpenAL 1.1 SDK/` (1.3 MB) | Creative's old AL header set, unreferenced |
+| `Libraries/vtune/` | Intel VTune headers, unreferenced |
+| `Projects/{qslim,libgfx,mixkit}/` | CMakeLists-only stubs pointing at `Libraries/qslim-2.1/`, which is not in the repo |
+| `Projects/mock/`, `Projects/mock-rsync.txt` | EPEL-6 mock build-container scripts (still listing `gtk2`, `GConf2`, `dbus-glib`) |
+| `Projects/cmake/FindSDL2.cmake`, `FindSDL2NET.cmake` | SDL2-era find modules, no longer used (SDLop is found directly) |
+
+CMake fixes that go with it (`Projects/CMakeLists.txt`):
+
+* `IF(LINUX)` include block: dropped `LinuxInclude` (a path that does not exist),
+  `${LIBDIR}/Linux/include`, `${LIBDIR}/Linux/include/AL` and `${LIBDIR}/${FFTW_DIR}`
+  (FFTW_DIR is never defined anywhere — it expanded to `${LIBDIR}/`), and added
+  `${OPENAL_INCLUDE_DIR}/AL` so `Source/Wrappers/openal.h`'s bare `<al.h>`/`<alc.h>`
+  resolve to the found OpenAL (the sysroot one on this box) now that the vendored copy
+  is gone. `WIN32` block: same dead `${LIBDIR}/${FFTW_DIR}` removed.
+* `LIB_ROOT` (used only by the optional `DO_DIST_ARCHIVE` bundle) now points at
+  `${SYSROOT_DIR}/usr/lib/x86_64-linux-gnu`, falling back to the build dir, instead of
+  the deleted `Libraries/Linux/lib64`.
+
+Code cleanup:
+
+* `Source/Sound/al_audio.cpp` — deleted the `/* … */`-commented `FFTConvolutionFilter`
+  implementation (146 lines; it called FFTW, which is not in the tree and not linked) and
+  the commented call-site block around `_convolution_filter`; the `LOGE` explaining the
+  filter is unsupported stays. Matching commented declaration removed from `al_audio.h`.
+* Unit tests are now opt-in: new option `ENABLE_UNIT_TESTS` (default `OFF`) guards both
+  `ADD_DEFINITIONS(-DUNIT_TESTS)` and `target_add_grouped_source(Overgrowth UnitTests)`,
+  replacing the old `# TODO: Make another target called "DeployRelease" that doesn't
+  include UNIT_TESTS`. `-DENABLE_UNIT_TESTS=ON` restores the previous behaviour.
+  (`tut-framework` stays in the tree and on the include path for that case.)
+
+Verified after the change: `cmake` reconfigure is clean; `Source/Sound/*.cpp` (15 TUs),
+`Source/Compat/{Linux,UNIX}/*.cpp`, `Source/Main/main.cpp`, `Source/Main/engine.cpp`,
+`Source/Internal/dialogues.cpp`, `Source/Internal/filesystem.cpp` and
+`Source/JSON/jsoncpp.cpp` all compile; `al.h`/`alc.h` now resolve from
+`sysroot/usr/include/AL`; the build files no longer mention `UnitTests` and the
+`-DUNIT_TESTS` define is gone from `flags.make`.
+
+Left in place on purpose (Windows/macOS or opt-in only — say the word to drop them too):
+`Libraries/openssl` (224 MB), `Libraries/breakpad` (40 MB), `Libraries/openal-soft-1.18.{0,2}-bin`
+(58 MB), `Libraries/openvr-master` (29 MB), `Libraries/SDL2-2.0.20` + `SDL2_net-2.0.1`
+(14 MB), `Libraries/protobuf`, `Libraries/GameNetworkingSockets-1.4.0`,
+`Libraries/ovr_sdk_win_1.12.0_public`, `Libraries/NvToolsExt`, `Libraries/nvapi`,
+`Libraries/msvc11redist`, `Libraries/{ogg,vorbis,zlib1.2.7,macogg,macvorbis}` — all reachable
+only from `IF(WIN32)` / `IF(APPLE)` blocks, `ENABLE_STEAMWORKS`, `BREAKPAD`, or VR.
