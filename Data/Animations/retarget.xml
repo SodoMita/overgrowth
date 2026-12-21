@@ -1,0 +1,7 @@
+<?xml version="1.0" ?>
+<!-- Sugardrop Saga placeholder retarget table (no retail data). -->
+<animations>
+    <rig path="Data/Animations/placeholder_skeleton.xml">
+        <anim>Data/Animations/r_ledge.anm</anim>
+    </rig>
+</animations>

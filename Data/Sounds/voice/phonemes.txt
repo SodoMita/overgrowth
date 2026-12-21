@@ -1,0 +1,12 @@
+# Sugardrop Saga placeholder phoneme table (no retail data used).
+# Format: Source/Graphics/lipsyncsystem.cpp reads nested [ ] groups of labels.
+[
+[aa,ah,ae,ey,eh,ih,iy,oh,ow,uh,uw],
+[p,b,m],
+[f,v],
+[t,d,n,l,s,z,r,sh,ch,jh,th,dh],
+[k,g,ng],
+[w,y],
+[h],
+[sil]
+]

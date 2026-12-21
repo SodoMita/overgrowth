@@ -1,0 +1,9 @@
+<?xml version="1.0" ?>
+<!-- Sugardrop Saga placeholder material (no retail data). -->
+<Material>
+    <events mod="*">
+        <step max_distance="3.0"/>
+        <land max_distance="3.0"/>
+    </events>
+    <physics hardness="1.0" friction="1.0" sharp_penetration="0.0"/>
+</Material>
