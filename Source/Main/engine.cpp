@@ -736,7 +736,7 @@ void Engine::UpdateControls(float timestep, bool loading_screen) {
                 // Redirect input events to the controller
                 switch (event.type) {
                     case SDL_WINDOWEVENT:
-                        switch (event.window.event) {
+                        switch (event.type) {
                             case SDL_WINDOWEVENT_FOCUS_LOST:
                                 graphics->SetWindowGrab(false);
                                 cursor.SetVisible(true);
@@ -5231,16 +5231,25 @@ void Engine::Draw() {
                                                                          _fade));
                                 SDL_WarpMouseInWindow(Graphics::Instance()->sdl_window_, pixel[0], pixel[1]);
                                 if (touchState.IndexTrigger[hand] > 0.5f) {
-                                    SDL_MouseButtonEvent event;
+                                    SDL_Event event;
+                                    SDL_zero(event);
                                     event.type = SDL_MOUSEBUTTONDOWN;
-                                    event.button = 1;
-                                    event.clicks = 1;
-                                    queued_events.push(*(SDL_Event*)&event);
+                                    event.button.button = 1;
+                                    event.button.down = true;
+                                    event.button.clicks = 1;
+                                    event.button.x = pixel[0];
+                                    event.button.y = pixel[1];
+                                    queued_events.push(event);
                                 } else {
-                                    SDL_MouseButtonEvent event;
+                                    SDL_Event event;
+                                    SDL_zero(event);
                                     event.type = SDL_MOUSEBUTTONUP;
-                                    event.button = 1;
-                                    queued_events.push(*(SDL_Event*)&event);
+                                    event.button.button = 1;
+                                    event.button.down = false;
+                                    event.button.clicks = 1;
+                                    event.button.x = pixel[0];
+                                    event.button.y = pixel[1];
+                                    queued_events.push(event);
                                 }
                             }
                         }
@@ -5982,20 +5991,19 @@ void Engine::Initialize() {
     }
 
     LOGI << "Initializing SDL" << std::endl;
-    if (SDL_Init(0) == 0) {
+    // SDLop (SDL3): SDL_Init/SDL_InitSubSystem return bool (true = success) and
+    // the timer subsystem is always available (SDL_INIT_TIMER was removed).
+    if (SDL_Init(0)) {
         LOGI << "SDL Initialized successfully" << std::endl;
     } else {
         LOGE << "SDL Initialization failed" << std::endl;
     }
 
-    if (SDL_InitSubSystem(SDL_INIT_VIDEO) < 0) {
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
         LOGE << "Failed when initializing SDL video subsystem" << std::endl;
     }
-    if (SDL_InitSubSystem(SDL_INIT_EVENTS) < 0) {
+    if (!SDL_InitSubSystem(SDL_INIT_EVENTS)) {
         LOGE << "Failed when initializing SDL events subsystem" << std::endl;
-    }
-    if (SDL_InitSubSystem(SDL_INIT_TIMER) < 0) {
-        LOGE << "Failed when initializing SDL timer subsystem" << std::endl;
     }
 
     LOGI << "Initializing SDL_net" << std::endl;

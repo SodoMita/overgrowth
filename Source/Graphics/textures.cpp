@@ -157,7 +157,9 @@ const char* worker_app_path = "OvergrowthWorker.exe";
 #ifdef __APPLE__
 const char* worker_app_path = "OvergrowthWorker";
 #endif
-#ifdef __LINUX__
+// SDLop port (2026-12-20): upstream guards this with __LINUX__, which no
+// CMake/Makefile define on Linux, so worker_app_path was undeclared here.
+#if defined(__LINUX__) || defined(__linux__)
 #ifdef __x86_64__
 const char* worker_app_path = "OvergrowthWorker.bin.x86_64";
 #else

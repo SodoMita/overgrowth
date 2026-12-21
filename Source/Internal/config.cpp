@@ -149,32 +149,38 @@ Resolution::Resolution(int _w, int _h) : w(_w), h(_h) {
 }
 
 int Config::GetMonitorCount() {
-    return SDL_GetNumVideoDisplays();
+    // SDLop (SDL3): no SDL_GetNumVideoDisplays; count via SDL_GetDisplays().
+    return SDLO_NumDisplays();
 }
 
 std::vector<Resolution> Config::GetPossibleResolutions() {
     int targetMonitor = GetRef("target_monitor").toNumber<int>();
-    int displayModeCount = SDL_GetNumDisplayModes(targetMonitor);
+    SDL_DisplayID display_id = SDLO_DisplayID(targetMonitor);
+
+    // SDL3 returns an owned array of display modes for the display.
+    int displayModeCount = 0;
+    SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(display_id, &displayModeCount);
 
     // Populate resolution list
     std::vector<Resolution> resolutions;
     resolutions.reserve(displayModeCount);
 
-    SDL_DisplayMode desktopDisplayMode;
-    SDL_GetDesktopDisplayMode(targetMonitor, &desktopDisplayMode);
+    const SDL_DisplayMode* desktopDisplayMode = SDL_GetDesktopDisplayMode(display_id);
+    SDL_DisplayMode fallback = {0};
+    if (!desktopDisplayMode) desktopDisplayMode = &fallback;
 
-    float desktopAspect = desktopDisplayMode.w / (float)desktopDisplayMode.h;
+    float desktopAspect = desktopDisplayMode->w / (float)desktopDisplayMode->h;
 
     for (int i = 0; i < displayModeCount; ++i) {
-        SDL_DisplayMode mode;
-        SDL_GetDisplayMode(targetMonitor, i, &mode);
+        const SDL_DisplayMode* mode = modes[i];
+        if (!mode) continue;
 
-        float resolutionAspect = mode.w / (float)mode.h;
+        float resolutionAspect = mode->w / (float)mode->h;
 
-        if ((mode.h <= desktopDisplayMode.h && mode.w <= desktopDisplayMode.w && std::fabs(resolutionAspect - desktopAspect) < 0.01f) || static_cast<FullscreenMode::Mode>(config["fullscreen"].toNumber<int>()) == FullscreenMode::kFullscreen) {
+        if ((mode->h <= desktopDisplayMode->h && mode->w <= desktopDisplayMode->w && std::fabs(resolutionAspect - desktopAspect) < 0.01f) || static_cast<FullscreenMode::Mode>(config["fullscreen"].toNumber<int>()) == FullscreenMode::kFullscreen) {
             bool resolutionFound = false;
             for (auto& commonResolution : commonResolutions) {
-                if (commonResolution.w == mode.w && commonResolution.h == mode.h) {
+                if (commonResolution.w == mode->w && commonResolution.h == mode->h) {
                     resolutionFound = true;
                     break;
                 }
@@ -183,20 +189,22 @@ std::vector<Resolution> Config::GetPossibleResolutions() {
             if (!resolutionFound)
                 continue;
 
-            AddResolution(resolutions, mode.w, mode.h);
+            AddResolution(resolutions, mode->w, mode->h);
         }
     }
 
     // Add at least this many resolutions to the list in case some user has some weird monitor
     const static int MIN_RESOLUTION_COUNT = 5;
-    for (int i = resolutions.size(); resolutions.size() < MIN_RESOLUTION_COUNT && i < displayModeCount; ++i) {
-        SDL_DisplayMode mode;
-        SDL_GetDisplayMode(targetMonitor, i - resolutions.size(), &mode);
+    for (int i = 0; i < displayModeCount && resolutions.size() < MIN_RESOLUTION_COUNT; ++i) {
+        const SDL_DisplayMode* mode = modes[i];
+        if (!mode) continue;
 
-        if (mode.h <= desktopDisplayMode.h && mode.w <= desktopDisplayMode.w) {
-            AddResolution(resolutions, mode.w, mode.h);
+        if (mode->h <= desktopDisplayMode->h && mode->w <= desktopDisplayMode->w) {
+            AddResolution(resolutions, mode->w, mode->h);
         }
     }
+
+    SDL_free(modes);
 
     // Sort resolutions
     std::sort(resolutions.begin(), resolutions.end(), ResolutionCompare());

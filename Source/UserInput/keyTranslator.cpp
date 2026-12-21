@@ -780,7 +780,8 @@ const char* SDLScancodeToString(SDL_Scancode key) {
 }
 
 const char* SDLKeycodeToString(SDL_Keycode keycode) {
-    SDL_Scancode key = SDL_GetScancodeFromKey(keycode);
+    SDL_Keymod mod = SDL_KMOD_NONE;
+    SDL_Scancode key = SDL_GetScancodeFromKey(keycode, &mod);
     std::map<SDL_Scancode, const char*>::const_iterator iter = key_to_str_map.find(key);
     if (iter != key_to_str_map.end()) {
         return iter->second;
@@ -799,7 +800,7 @@ std::string StringFromInput(const std::string& input) {
 }
 
 std::string SDLLocaleAdjustedStringFromScancode(SDL_Scancode scancode) {
-    std::string str = std::string(SDL_GetKeyName(SDL_GetKeyFromScancode(scancode)));
+    std::string str = std::string(SDL_GetKeyName(SDL_GetKeyFromScancode(scancode, SDL_KMOD_NONE, false)));
     if (str.empty()) {
         str = std::string(SDL_GetScancodeName(scancode));
         if (str.empty()) {

@@ -6351,7 +6351,8 @@ void AS_SetConfigValueFloat(std::string key, float value) {
 }
 
 int AS_GetMonitorCount() {
-    return SDL_GetNumVideoDisplays();
+    // SDLop (SDL3): no SDL_GetNumVideoDisplays; count via SDL_GetDisplays().
+    return SDLO_NumDisplays();
 }
 
 static CScriptArray* AS_GetPossibleResolutions() {

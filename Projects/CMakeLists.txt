@@ -256,9 +256,38 @@ IF(WIN32)
 ENDIF()
 
 IF(LINUX)
-    FIND_PACKAGE(GTK2 REQUIRED)
-    FIND_PACKAGE(SDL2 REQUIRED)
-    FIND_PACKAGE(SDL2NET REQUIRED)
+    # SDLop port (2026-12-20): the engine now links SDLop (SDL3 ABI) instead of
+    # SDL2/SDL2_net; the compat include dir Source/Compat/sdlo maps the SDL2
+    # header names. SDL_net is replaced by Source/Compat/sdlo/sdl_net_shim.c.
+    # SDLop port (2026-12-20): FindGTK2 fails against the local sysroot (headers
+    # and libs live in different prefixes), so resolve gtk+-2.0 through
+    # pkg-config; that yields the same GTK2_* variables the rest of this file uses.
+    FIND_PACKAGE(PkgConfig)
+    IF(PKG_CONFIG_FOUND)
+        PKG_CHECK_MODULES(GTK2 gtk+-2.0)
+        MESSAGE(STATUS "GTK2 (pkg-config): found=${GTK2_FOUND}")
+    ELSE()
+        FIND_PACKAGE(GTK2)
+    ENDIF()
+    SET(SDLOP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../sdlop" CACHE PATH "SDLop source root")
+    SET(SDLOP_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../out/sdlop" CACHE PATH "SDLop build dir (libsdlop.a)")
+    FIND_LIBRARY(SDLOP_LIBRARY NAMES sdlop PATHS "${SDLOP_BUILD_DIR}" NO_DEFAULT_PATH)
+    IF(NOT SDLOP_LIBRARY)
+        MESSAGE(FATAL_ERROR "SDLop library not found in ${SDLOP_BUILD_DIR}; build sdlop first")
+    ENDIF()
+    SET(SDL2_LIBRARY "${SDLOP_LIBRARY}")
+    SET(SDL2_INCLUDE_DIR "${SDLOP_ROOT}/include")
+    SET(SDL2NET_LIBRARY "")
+    # Rootless sysroot (see sysroot/env.sh at the workspace root): the dependency
+    # headers/libraries live in ../../sysroot instead of /usr.
+    SET(SYSROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../sysroot" CACHE PATH "Local dependency sysroot")
+    IF(EXISTS "${SYSROOT_DIR}/usr/include/AL/al.h")
+        SET(OPENAL_INCLUDE_DIR "${SYSROOT_DIR}/usr/include" CACHE PATH "" FORCE)
+        FIND_LIBRARY(_SYS_OPENAL NAMES openal PATHS "${SYSROOT_DIR}/usr/lib/x86_64-linux-gnu" NO_DEFAULT_PATH)
+        IF(_SYS_OPENAL)
+            SET(OPENAL_LIBRARY "${_SYS_OPENAL}" CACHE FILEPATH "" FORCE)
+        ENDIF()
+    ENDIF()
     FIND_PACKAGE(OpenAL REQUIRED)
 ENDIF()
 
@@ -637,9 +666,9 @@ IF(LINUX)
     
     INCLUDE_DIRECTORIES(
         LinuxInclude
+        ${SRCDIR}/Compat/sdlo
         ${GTK2_INCLUDE_DIRS}
         ${SDL2_INCLUDE_DIR}
-        ${SDL2NET_INCLUDE_DIR}
         ${LIBDIR}/Linux/include
         ${LIBDIR}/Linux/include/AL
         ${LIBDIR}/${FFTW_DIR}
@@ -715,6 +744,15 @@ TARGET_LINK_LIBRARIES( imgui PUBLIC
 )
 
 SET_PROPERTY(TARGET imgui PROPERTY FOLDER "Support")
+IF(LINUX)
+    # implot_items.cpp needs >1 GB in cc1plus even at -O1 and gets OOM-killed on
+    # small build boxes; build the two implot files without optimisation.
+    SET_SOURCE_FILES_PROPERTIES(
+        ${LIBDIR}/imgui-1.85/implot_items.cpp
+        ${LIBDIR}/imgui-1.85/implot.cpp
+        PROPERTIES COMPILE_FLAGS "-O0 -g0"
+    )
+ENDIF()
 
 FILE(GLOB TINYXML_SRCS
     ${LIBDIR}/tinyxml/tinystr.cpp
@@ -1154,7 +1192,13 @@ IF(BUILD_OVERGROWTH)
         TARGET_LINK_LIBRARIES(OvergrowthWorker pthread)
     ENDIF()
 
-    ADD_EXECUTABLE(Overgrowth ${SRCDIR}/Version/git_version.cpp ${OVERGROWTH_SRCS} ${WIN_RESOURCE_FILE} )
+    # SDLop port (2026-12-20): the SDL_net replacement is a normal source file of the
+# target so it is compiled with the target's include dirs.
+SET(SDLNET_SHIM_SRC "")
+IF(LINUX)
+    SET(SDLNET_SHIM_SRC ${SRCDIR}/Compat/sdlo/sdl_net_shim.c)
+ENDIF()
+ADD_EXECUTABLE(Overgrowth ${SRCDIR}/Version/git_version.cpp ${OVERGROWTH_SRCS} ${SDLNET_SHIM_SRC} ${WIN_RESOURCE_FILE} )
     SET_TARGET_PROPERTIES(Overgrowth PROPERTIES
         OUTPUT_NAME ${OVERGROWTH_OUTPUT_NAME}
     )
@@ -1413,8 +1457,7 @@ IF(BUILD_OVERGROWTH)
 
     IF(LINUX)
         TARGET_LINK_LIBRARIES(Overgrowth
-            SDL2
-            ${SDL2NET_LIBRARY}
+            ${SDLOP_LIBRARY}
             openal
             vorbisfile
             vorbis
@@ -1577,3 +1620,13 @@ IF(DO_DIST_ARCHIVE)
 ENDIF()
 
 # end of CMakeLists.txt ...
+
+# SDLop port (2026-12-20): engine.cpp is a single ~6000-line translation unit that
+# needs >930 MB in cc1plus at -O1 and gets OOM-killed on a 2 GB build box.
+# Compile it without optimisation so the whole engine links here.
+IF(LINUX)
+    SET_SOURCE_FILES_PROPERTIES(
+        ${SRCDIR}/Main/engine.cpp
+        PROPERTIES COMPILE_FLAGS "-O0 -g0"
+    )
+ENDIF()

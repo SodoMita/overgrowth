@@ -126,7 +126,10 @@ void Input::UpdateGamepadDeadzone() {
 }
 
 void Input::OpenJoystick(int index) {
-    // int num_joysticks = SDL_NumJoysticks();
+    // SDLop (SDL3): joysticks are addressed by SDL_JoystickID instance id, not by
+    // a 0-based index.  `index` here is that instance id (SDL_GetJoysticks() /
+    // SDL_EVENT_JOYSTICK_ADDED both provide instance ids).
+    SDL_JoystickID instance_id = (SDL_JoystickID)index;
 
     // If joystick has a GameController definition, extract mapping
     SDL_GameControllerButtonBind null_bind;
@@ -134,42 +137,46 @@ void Input::OpenJoystick(int index) {
     null_bind.value.axis = 0;
     std::vector<SDL_GameControllerButtonBind> gamepad_binding;
 
-    if (SDL_IsGameController(index)) {
-        const char* name = SDL_GameControllerNameForIndex(index);
-        LOGI << "Attached controller " << index << ":" << (name ? name : "Unknown Controller") << std::endl;
-        SDL_GameController* controller = SDL_GameControllerOpen(index);
+    if (SDL_IsGamepad(instance_id)) {
+        const char* name = SDL_GetGamepadNameForID(instance_id);
+        LOGI << "Attached controller " << instance_id << ":" << (name ? name : "Unknown Controller") << std::endl;
+        SDL_Gamepad* controller = SDL_OpenGamepad(instance_id);
 
         if (!controller) {
-            LOGW << "Could not open GameController: " << SDL_GetError() << std::endl;
+            LOGW << "Could not open Gamepad: " << SDL_GetError() << std::endl;
             return;
         }
 
         gamepad_binding.resize(ControllerInput::NUM_INPUTS, null_bind);
 
-        for (int i = 0; i < SDL_CONTROLLER_AXIS_MAX; ++i) {
-            SDL_GameControllerButtonBind bind = SDL_GameControllerGetBindForAxis(controller, (SDL_GameControllerAxis)i);
+        // SDL3 gives one input->output binding table for the whole gamepad:
+        // axis slots first ([0, SDL_GAMEPAD_AXIS_COUNT)), then button slots.
+        SDLO_GamepadBindingTable table;
+        SDLO_GetGamepadBindingTable(controller, &table);
+        for (int i = 0; i < SDL_GAMEPAD_AXIS_COUNT && i < table.count; ++i) {
+            SDL_GameControllerButtonBind bind = table.entries[i];
             ControllerInput::Input input = SDLControllerAxisToController((SDL_GameControllerAxis)i);
             if (input != ControllerInput::NONE) {
                 gamepad_binding[input] = bind;
             }
         }
-
-        for (int i = 0; i < SDL_CONTROLLER_BUTTON_MAX; ++i) {
-            SDL_GameControllerButtonBind bind = SDL_GameControllerGetBindForButton(controller, (SDL_GameControllerButton)i);
+        for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT && (SDL_GAMEPAD_AXIS_COUNT + i) < table.count; ++i) {
+            SDL_GameControllerButtonBind bind = table.entries[SDL_GAMEPAD_AXIS_COUNT + i];
             ControllerInput::Input input = SDLControllerButtonToController((SDL_GameControllerButton)i);
             if (input != ControllerInput::NONE) {
                 gamepad_binding[input] = bind;
             }
         }
+        SDLO_FreeGamepadBindingTable(&table);
 
-        SDL_GameControllerClose(controller);
+        SDL_CloseGamepad(controller);
     } else {
         return;  // Only handle joysticks that have a GameController entry for now
     }
 
-    const char* name = SDL_JoystickNameForIndex(index);
-    LOGI << "Attached joystick " << index << ":" << (name ? name : "Unknown Joystick") << std::endl;
-    SDL_Joystick* joystick = SDL_JoystickOpen(index);
+    const char* name = SDL_GetJoystickNameForID(instance_id);
+    LOGI << "Attached joystick " << instance_id << ":" << (name ? name : "Unknown Joystick") << std::endl;
+    SDL_Joystick* joystick = SDL_OpenJoystick(instance_id);
 
     if (!joystick) {
         DisplayError("Error", "Could not open Joystick");
@@ -177,7 +184,7 @@ void Input::OpenJoystick(int index) {
     }
 
     // Add configured bindings to binding internal map
-    SDL_JoystickID id = SDL_JoystickInstanceID(joystick);
+    SDL_JoystickID id = SDL_GetJoystickID(joystick);
     RC_JoystickStruct& js = open_joysticks_[id];
     js->sdl_joystick = joystick;
     js->gamepad_bind = gamepad_binding;
@@ -224,29 +231,31 @@ static void AddGameControllerDB() {
     file_buf.back() = '\0';
     file.Close();
 
-    SDL_RWops* SDL_file = SDL_RWFromConstMem(&file_buf[0], file_buf.size());
-    if (SDL_file) {
-        int mappings = SDL_GameControllerAddMappingsFromRW(SDL_file, 1);
-        LOGI << "Added " << mappings << " controller mappings." << std::endl;
-    }
+    // SDLop (SDL3) has no SDL_iostream implementation, so feed the mapping
+    // lines to SDL_AddGamepadMapping() directly instead of RWFromConstMem.
+    int mappings = SDLO_AddGamepadMappingFromBuffer(&file_buf[0], (int)file_buf.size());
+    LOGI << "Added " << mappings << " controller mappings." << std::endl;
 }
 
 void Input::Initialize() {
     InitKeyTranslator();
-    if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) < 0) {
-        FatalError("Error", "Could not initialize SDL_INIT_GAMECONTROLLER");
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
+        FatalError("Error", "Could not initialize SDL_INIT_GAMEPAD");
     }
-    if (SDL_InitSubSystem(SDL_INIT_JOYSTICK) < 0) {
+    if (!SDL_InitSubSystem(SDL_INIT_JOYSTICK)) {
         FatalError("Error", "Could not initialize SDL_INIT_JOYSTICK");
     }
-    // if (SDL_InitSubSystem(SDL_INIT_HAPTIC) < 0) {
+    // if (!SDL_InitSubSystem(SDL_INIT_HAPTIC)) {
     //     FatalError("Error", "Could not initialize SDL_INIT_HAPTIC");
     // }
     AddGameControllerDB();
-    SDL_JoystickEventState(SDL_ENABLE);
-    for (int i = 0; i < SDL_NumJoysticks(); i++) {
-        OpenJoystick(i);
+    SDL_SetJoystickEventsEnabled(true);
+    int num_joysticks = 0;
+    SDL_JoystickID* joysticks = SDL_GetJoysticks(&num_joysticks);
+    for (int i = 0; i < num_joysticks; i++) {
+        OpenJoystick((int)joysticks[i]);
     }
+    SDL_free(joysticks);
     PrintControllers(open_joysticks_);
     ProcessBindings();
     SetUpForXPlayers(0);
@@ -261,7 +270,7 @@ void Input::Dispose() {
 
     // SDL_QuitSubSystem(SDL_INIT_HAPTIC);
     SDL_QuitSubSystem(SDL_INIT_JOYSTICK);
-    SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER);
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
 }
 
 bool Input::GetGrabMouse() {
@@ -270,17 +279,17 @@ bool Input::GetGrabMouse() {
 
 void UIShowCursor(bool show) {
     if (show) {
-        SDL_ShowCursor(SDL_ENABLE);
+        SDLO_ShowCursor(SDL_ENABLE);
     } else {
-        SDL_ShowCursor(SDL_DISABLE);
+        SDLO_ShowCursor(SDL_DISABLE);
     }
 }
 
 bool UICursorVisible() {
-    int v = SDL_ShowCursor(SDL_QUERY);
+    int v = SDLO_ShowCursor(SDL_QUERY);
     if (v == SDL_ENABLE) {
         return true;
-    } else if (v == SDL_ENABLE) {
+    } else if (v == SDL_DISABLE) {
         return false;
     } else {
         LOGE << "Mouse show error" << std::endl;
@@ -296,15 +305,15 @@ void Input::SetGrabMouse(bool grab) {
         cursor->SetVisible(false);
         if (use_raw_input) {
             // If we further wish to do this "correctly" we can use this hint: https://wiki.libsdl.org/SDL_HINT_MOUSE_RELATIVE_MODE_WARP
-            SDL_SetRelativeMouseMode(SDL_TRUE);
+            SDLO_SetRelativeMouseMode(Graphics::Instance()->sdl_window_, 1);
         } else {
-            SDL_SetRelativeMouseMode(SDL_FALSE);
+            SDLO_SetRelativeMouseMode(Graphics::Instance()->sdl_window_, 0);
         }
     } else {
         grab_mouse_ = false;
         Graphics::Instance()->SetWindowGrab(false);
         cursor->SetVisible(true);
-        SDL_SetRelativeMouseMode(SDL_FALSE);
+        SDLO_SetRelativeMouseMode(Graphics::Instance()->sdl_window_, 0);
     }
 }
 
@@ -313,7 +322,7 @@ void Input::HandleEvent(const SDL_Event& event) {
     // Redirect input events to the controller
     switch (event.type) {
         case SDL_WINDOWEVENT:
-            switch (event.window.event) {
+            switch (event.type) {
                 case SDL_WINDOWEVENT_FOCUS_LOST:
                     in_focus_ = false;
                     break;
@@ -328,24 +337,24 @@ void Input::HandleEvent(const SDL_Event& event) {
             break;
         case SDL_MOUSEMOTION:
             if (in_focus_) {
-                last_mouse_event_time = (float)event.common.timestamp;
+                last_mouse_event_time = (float)(event.common.timestamp / 1000000000.0);
             }
             if (use_raw_input) {
-                mouse_.delta_[0] += event.motion.xrel;
-                mouse_.delta_[1] += event.motion.yrel;
-                mouse_.pos_[0] = event.motion.x;
-                mouse_.pos_[1] = event.motion.y;
+                mouse_.delta_[0] += (int)event.motion.xrel;
+                mouse_.delta_[1] += (int)event.motion.yrel;
+                mouse_.pos_[0] = (int)event.motion.x;
+                mouse_.pos_[1] = (int)event.motion.y;
             } else {
                 int width;
                 int height;
                 SDL_GetWindowSize(Graphics::Instance()->sdl_window_, &width, &height);
-                if (!grab_mouse_ || event.motion.x != width / 2 || event.motion.y != height / 2) {
-                    mouse_.delta_[0] += event.motion.xrel;
-                    mouse_.delta_[1] += event.motion.yrel;
-                    mouse_.pos_[0] = event.motion.x;
-                    mouse_.pos_[1] = event.motion.y;
+                if (!grab_mouse_ || (int)event.motion.x != width / 2 || (int)event.motion.y != height / 2) {
+                    mouse_.delta_[0] += (int)event.motion.xrel;
+                    mouse_.delta_[1] += (int)event.motion.yrel;
+                    mouse_.pos_[0] = (int)event.motion.x;
+                    mouse_.pos_[1] = (int)event.motion.y;
                 }
-                if (grab_mouse_ && in_focus_ && (event.motion.x < 100 || event.motion.y < 100 || event.motion.x > width - 100 || event.motion.y > height - 100)) {
+                if (grab_mouse_ && in_focus_ && ((int)event.motion.x < 100 || (int)event.motion.y < 100 || (int)event.motion.x > width - 100 || (int)event.motion.y > height - 100)) {
                     PROFILER_ZONE(g_profiler_ctx, "WarpMouse");
                     SDL_WarpMouseInWindow(Graphics::Instance()->sdl_window_, width / 2, height / 2);
                 }
@@ -353,7 +362,7 @@ void Input::HandleEvent(const SDL_Event& event) {
             break;
         case SDL_MOUSEBUTTONDOWN:
             if (in_focus_) {
-                last_mouse_event_time = (float)event.common.timestamp;
+                last_mouse_event_time = (float)(event.common.timestamp / 1000000000.0);
             }
             if (!ignore_mouse_frame) {
                 HandleMouseButtonDown(event.button.button, event.button.clicks);
@@ -361,7 +370,7 @@ void Input::HandleEvent(const SDL_Event& event) {
             break;
         case SDL_MOUSEWHEEL:
             if (in_focus_) {
-                last_mouse_event_time = (float)event.common.timestamp;
+                last_mouse_event_time = (float)(event.common.timestamp / 1000000000.0);
             }
             if (!ignore_mouse_frame) {
                 mouse_.MouseWheelEvent(event.wheel.x, event.wheel.y);
@@ -369,7 +378,7 @@ void Input::HandleEvent(const SDL_Event& event) {
             break;
         case SDL_MOUSEBUTTONUP: {
             if (in_focus_) {
-                last_mouse_event_time = (float)event.common.timestamp;
+                last_mouse_event_time = (float)(event.common.timestamp / 1000000000.0);
             }
             if (!ignore_mouse_frame) {
                 HandleMouseButtonUp(event.button.button);
@@ -378,9 +387,9 @@ void Input::HandleEvent(const SDL_Event& event) {
         }
         case SDL_KEYDOWN: {
             if (in_focus_) {
-                last_keyboard_event_time = (float)event.common.timestamp;
+                last_keyboard_event_time = (float)(event.common.timestamp / 1000000000.0);
             }
-            const SDL_Keysym& keysym = event.key.keysym;
+            SDL_Keysym keysym = SDLO_KeysymFromEvent(&event.key);
             const SDL_Scancode& scancode = keysym.scancode;
             const SDL_Keycode& sdl_key = keysym.sym;
 
@@ -399,9 +408,9 @@ void Input::HandleEvent(const SDL_Event& event) {
         }
         case SDL_KEYUP: {
             if (in_focus_) {
-                last_keyboard_event_time = (float)event.common.timestamp;
+                last_keyboard_event_time = (float)(event.common.timestamp / 1000000000.0);
             }
-            const SDL_Keysym& keysym = event.key.keysym;
+            SDL_Keysym keysym = SDLO_KeysymFromEvent(&event.key);
             const SDL_Scancode& scancode = keysym.scancode;
             const SDL_Keycode& sdl_key = keysym.sym;
             if (scancode == StringToSDLScancode(bindings_["key"]["rclick"])) {
@@ -413,7 +422,7 @@ void Input::HandleEvent(const SDL_Event& event) {
         }
         case SDL_JOYAXISMOTION: {
             if (in_focus_) {
-                last_controller_event_time = (float)event.common.timestamp;
+                last_controller_event_time = (float)(event.common.timestamp / 1000000000.0);
             }
             SDL_JoyAxisEvent* sdl_joy = (SDL_JoyAxisEvent*)&event.jaxis;
             JoystickMap::iterator iter = open_joysticks_.find(sdl_joy->which);
@@ -462,7 +471,7 @@ void Input::HandleEvent(const SDL_Event& event) {
         case SDL_JOYBUTTONDOWN:
         case SDL_JOYBUTTONUP: {
             if (in_focus_) {
-                last_controller_event_time = (float)event.common.timestamp;
+                last_controller_event_time = (float)(event.common.timestamp / 1000000000.0);
             }
             SDL_JoyButtonEvent* button = (SDL_JoyButtonEvent*)&event.jbutton;
             JoystickMap::iterator iter = open_joysticks_.find(button->which);
@@ -471,7 +480,7 @@ void Input::HandleEvent(const SDL_Event& event) {
                 const std::vector<SDL_GameControllerButtonBind>& gamepad_bind = iter->second->gamepad_bind;
                 for (size_t i = 0; i < gamepad_bind.size(); ++i) {
                     if (gamepad_bind[i].bindType == SDL_CONTROLLER_BINDTYPE_BUTTON && gamepad_bind[i].value.button == button->button) {
-                        joystick_sequence_id += iter->second->joystick.HandleInputChange((ControllerInput::Input)i, (button->state == SDL_PRESSED), joystick_sequence_id);
+                        joystick_sequence_id += iter->second->joystick.HandleInputChange((ControllerInput::Input)i, (button->down != 0), joystick_sequence_id);
                         break;
                     }
                 }
@@ -480,7 +489,7 @@ void Input::HandleEvent(const SDL_Event& event) {
         }
         case SDL_JOYHATMOTION: {
             if (in_focus_) {
-                last_controller_event_time = (float)event.common.timestamp;
+                last_controller_event_time = (float)(event.common.timestamp / 1000000000.0);
             }
             SDL_JoyHatEvent* hat = (SDL_JoyHatEvent*)&event.jhat;
             JoystickMap::iterator iter = open_joysticks_.find(hat->which);
@@ -680,11 +689,11 @@ void Input::UseRawInput(bool val) {
 }
 
 void Input::StartTextInput() {
-    SDL_StartTextInput();
+    SDL_StartTextInput(Graphics::Instance()->sdl_window_);
 }
 
 void Input::StopTextInput() {
-    SDL_StopTextInput();
+    SDL_StopTextInput(Graphics::Instance()->sdl_window_);
 }
 
 std::string Input::GetStringDescriptionForBinding(const std::string& type, const std::string& name) {

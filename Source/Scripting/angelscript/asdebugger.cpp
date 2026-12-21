@@ -587,7 +587,7 @@ void ASDebugger::PollEvents() {
         // Redirect input events to the controller
         switch (event.type) {
             case SDL_WINDOWEVENT:
-                switch (event.window.event) {
+                switch (event.type) {
                     case SDL_WINDOWEVENT_FOCUS_LOST:
                         input->HandleEvent(event);
                         break;

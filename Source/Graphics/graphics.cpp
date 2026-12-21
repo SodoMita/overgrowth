@@ -603,7 +603,7 @@ void Graphics::Dispose() {
     post_effects.tone_mapped_tex.clear();
 
     if (gl_context) {
-        SDL_GL_DeleteContext(gl_context);
+        SDLO_GL_DeleteContext(gl_context);
         gl_context = NULL;
     }
 
@@ -757,7 +757,7 @@ static void ApplyVsync(bool val) {
     // Set VSync
     if (val) {
         /* try late-swap-tearing first. If not supported, try normal vsync. */
-        if (SDL_GL_SetSwapInterval(-1) == -1) {
+        if (!SDL_GL_SetSwapInterval(-1)) {
             SDL_GL_SetSwapInterval(1);
         }
     } else {
@@ -780,8 +780,24 @@ void Graphics::SetAnisotropy(float val) {
     }
 }
 
-static void SDL_GL_SetAttributeErrCheck(SDL_GLattr attr, int value) {
-    if (SDL_GL_SetAttribute(attr, value) != 0) {
+// SDLop (SDL3) helpers: display modes are returned by pointer/array indexed by SDL_DisplayID.
+static SDL_DisplayMode SDLO_GetCurrentDisplayMode(int monitor) {
+    const SDL_DisplayMode* m = SDL_GetCurrentDisplayMode(SDLO_DisplayID(monitor));
+    SDL_DisplayMode out;
+    SDL_zero(out);
+    if (m) out = *m;
+    return out;
+}
+static SDL_DisplayMode SDLO_GetDesktopDisplayMode(int monitor) {
+    const SDL_DisplayMode* m = SDL_GetDesktopDisplayMode(SDLO_DisplayID(monitor));
+    SDL_DisplayMode out;
+    SDL_zero(out);
+    if (m) out = *m;
+    return out;
+}
+
+static void SDL_GL_SetAttributeErrCheck(SDL_GLAttr attr, int value) {
+    if (!SDL_GL_SetAttribute(attr, value)) {
         FatalError("Error", "Could not set SDL_GL_attribute %d", (int)attr);
     }
 }
@@ -885,7 +901,7 @@ void Graphics::InitScreen() {
         }
 
         // Initialize default video driver
-        if (SDL_VideoInit(NULL) < 0) {
+        if (SDLO_VideoInit(NULL) < 0) {
             FatalError("Error", "Could not initialize default video driver");
         } else {
             LOGI << "Initialized video driver: " << SDL_GetCurrentVideoDriver() << std::endl;
@@ -946,34 +962,34 @@ void Graphics::InitScreen() {
             case FullscreenMode::kFullscreen_borderless: {
                 window_flags |= SDL_WINDOW_BORDERLESS;
 
-                SDL_DisplayMode displayMode;
-                SDL_GetCurrentDisplayMode(target_monitor, &displayMode);
+                SDL_DisplayMode displayMode = SDLO_GetCurrentDisplayMode(target_monitor);
 
                 window_dims[0] = displayMode.w;
                 window_dims[1] = displayMode.h;
             }
         }
 
-        SDL_DisplayMode desktop_mode;
-        SDL_GetCurrentDisplayMode(target_monitor, &desktop_mode);
+        SDL_DisplayMode desktop_mode = SDLO_GetCurrentDisplayMode(target_monitor);
 
         if (window_dims[0] > desktop_mode.w || window_dims[1] > desktop_mode.h) {
             bool fitsW = false;
             bool fitsH = false;
 
-            int displayModeCount = SDL_GetNumDisplayModes(target_monitor);
+            int displayModeCount = 0;
+            SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(SDLO_DisplayID(target_monitor), &displayModeCount);
             for (int i = 0; i < displayModeCount; ++i) {
-                SDL_DisplayMode mode;
-                SDL_GetDisplayMode(target_monitor, i, &mode);
+                const SDL_DisplayMode* mode = modes[i];
+                if (!mode) continue;
 
-                if (mode.w >= window_dims[0])
+                if (mode->w >= window_dims[0])
                     fitsW = true;
-                if (mode.h >= window_dims[1])
+                if (mode->h >= window_dims[1])
                     fitsH = true;
 
                 if (fitsW && fitsH)
                     break;
             }
+            SDL_free(modes);
 
             // When DPI scaling is active in windows the window might not fit (says windows)
             // but if it's fullscreen the display settings will be overridden anyway
@@ -991,9 +1007,8 @@ void Graphics::InitScreen() {
 
         sdl_window_ = SDL_CreateWindow(
             window_title,
-            SDL_WINDOWPOS_UNDEFINED_DISPLAY(target_monitor), SDL_WINDOWPOS_UNDEFINED_DISPLAY(target_monitor),
             window_dims[0], window_dims[1],
-            window_flags);
+            (SDL_WindowFlags)window_flags);
 
         if (!sdl_window_) {
             const char* sdl_error = SDL_GetError();
@@ -1005,27 +1020,44 @@ void Graphics::InitScreen() {
             }
         }
         LOGI << "Created window" << std::endl;
+        // SDLop port: SDL2 delivered SDL_TEXTINPUT unconditionally, while SDL3
+        // (and SDLop) only send it while text input is active on the window.
+        // The SDL2-era engine + its ImGui binding never call SDL_StartTextInput,
+        // so enable it here (the AngelScript StartTextInput/StopTextInput calls
+        // still work and are idempotent).
+        SDL_StartTextInput(sdl_window_);
         SDL_SetWindowMinimumSize(sdl_window_, 640, 480);
         LOGI << "Set minimum size" << std::endl;
         // Set window to be fullscreen (or not)
+        SDL_DisplayMode closest_fullscreen_mode;
         SDL_DisplayMode fullscreen_mode;
         SDL_zero(fullscreen_mode);
-        fullscreen_mode.format = SDL_PIXELFORMAT_RGB888;
-        fullscreen_mode.w = window_dims[0];
-        fullscreen_mode.h = window_dims[1];
-        SDL_DisplayMode closest_fullscreen_mode;
-        SDL_GetClosestDisplayMode(target_monitor, &fullscreen_mode, &closest_fullscreen_mode);
-        if (SDL_SetWindowDisplayMode(sdl_window_, &closest_fullscreen_mode) != 0) {
-            FatalError("Error", "Could not set window display mode");
+        if (!SDL_GetClosestFullscreenDisplayMode(SDLO_DisplayID(target_monitor), window_dims[0], window_dims[1], 0.0f, false, &closest_fullscreen_mode)) {
+            SDL_zero(closest_fullscreen_mode);
+            closest_fullscreen_mode.displayID = SDLO_DisplayID(target_monitor);
+            closest_fullscreen_mode.format = SDL_PIXELFORMAT_RGB888;
+            closest_fullscreen_mode.w = window_dims[0];
+            closest_fullscreen_mode.h = window_dims[1];
+        }
+        if (!SDL_SetWindowFullscreenMode(sdl_window_, &closest_fullscreen_mode)) {
+            LOGW << "Could not set window display mode: " << SDL_GetError() << std::endl;
         }
         LOGI << "Set display mode" << std::endl;
 
         gl_context = SDL_GL_CreateContext(sdl_window_);
+        if (!gl_context) {
+            // SDLop port (2026-12-20): software/Xvfb GLX stacks have no
+            // sRGB-capable framebuffer config; retry without that request.
+            LOGW << "SDL_GL_CreateContext failed (" << SDL_GetError()
+                 << "); retrying without sRGB framebuffer" << std::endl;
+            SDL_GL_SetAttribute(SDL_GL_FRAMEBUFFER_SRGB_CAPABLE, 0);
+            gl_context = SDL_GL_CreateContext(sdl_window_);
+        }
         LOGI << "Created OpenGL Context" << std::endl;
         if (!gl_context) {
             FatalError("Error", "SDL_GL_CreateContext(): %s\n%s", SDL_GetError(), "It's likely your computer can't create an OpenGL 3.2 context. Do you have the latest drivers installed?");
         }
-        SDL_GL_GetDrawableSize(sdl_window_, &window_dims[0], &window_dims[1]);
+        SDLO_GL_GetDrawableSize(sdl_window_, &window_dims[0], &window_dims[1]);
         // Check what GL context we actually received
         int data[5];
         SDL_GL_GetAttribute(SDL_GL_RED_SIZE, &data[0]);
@@ -1046,7 +1078,7 @@ void Graphics::InitScreen() {
         SDL_GL_GetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, &sdl_gl_major);
         SDL_GL_GetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, &sdl_gl_minor);
 
-        LOGI << "SDL OpenGL Context Result: " << sdl_gl_major << "." << sdl_gl_minor << " With a " << SDL_GLprofile_string((SDL_GLprofile)sdl_gl_profile_mask) << " profile context" << std::endl;
+        LOGI << "SDL OpenGL Context Result: " << sdl_gl_major << "." << sdl_gl_minor << " With a " << (sdl_gl_profile_mask == SDL_GL_CONTEXT_PROFILE_CORE ? "core" : (sdl_gl_profile_mask == SDL_GL_CONTEXT_PROFILE_COMPATIBILITY ? "compatibility" : (sdl_gl_profile_mask == SDL_GL_CONTEXT_PROFILE_ES ? "es" : "unknown"))) << " profile context" << std::endl;
 
         // Initialize GLAD
         if (!gladLoadGLLoader((GLADloadproc)SDL_GL_GetProcAddress)) {
@@ -1494,7 +1526,7 @@ void Graphics::SetFromConfig(const Config& config, bool dynamic) {
 
 void Graphics::SetWindowGrab(bool val) {
     if (!val || SDL_GetKeyboardFocus() == sdl_window_) {
-        SDL_SetWindowGrab(sdl_window_, val ? SDL_TRUE : SDL_FALSE);
+        SDL_SetWindowMouseGrab(sdl_window_, val);
     }
 }
 
@@ -1523,17 +1555,15 @@ void Graphics::SetLineWidth(int val) {
 
 void Graphics::ResizeWindow(int& w, int& h) {
     if (config_.full_screen() == FullscreenMode::kFullscreen) {
-        SDL_DisplayMode fullscreen_mode;
-        SDL_zero(fullscreen_mode);
-        fullscreen_mode.format = SDL_PIXELFORMAT_RGB888;
-        fullscreen_mode.w = w;
-        fullscreen_mode.h = h;
         SDL_DisplayMode closest_fullscreen_mode;
-        if (SDL_GetClosestDisplayMode(config_.target_monitor(), &fullscreen_mode, &closest_fullscreen_mode) == NULL) {
+        SDL_zero(closest_fullscreen_mode);
+        if (!SDL_GetClosestFullscreenDisplayMode(SDLO_DisplayID(config_.target_monitor()), w, h, 0.0f, false, &closest_fullscreen_mode)) {
             LOGF << SDL_GetError() << std::endl;
+            closest_fullscreen_mode.w = w;
+            closest_fullscreen_mode.h = h;
         }
-        if (SDL_SetWindowDisplayMode(sdl_window_, &closest_fullscreen_mode) != 0)
-            LOGF << SDL_GetError() << std::endl;
+        if (!SDL_SetWindowFullscreenMode(sdl_window_, &closest_fullscreen_mode))
+            LOGE << SDL_GetError() << std::endl;
 
         SDL_SetWindowSize(sdl_window_, closest_fullscreen_mode.w, closest_fullscreen_mode.h);
 
@@ -1547,7 +1577,7 @@ void Graphics::ResizeWindow(int& w, int& h) {
         SDL_SetWindowPosition(sdl_window_, SDL_WINDOWPOS_CENTERED_DISPLAY(targetMonitor), SDL_WINDOWPOS_CENTERED_DISPLAY(targetMonitor));
     }
 
-    SDL_GL_GetDrawableSize(sdl_window_, &window_dims[0], &window_dims[1]);
+    SDLO_GL_GetDrawableSize(sdl_window_, &window_dims[0], &window_dims[1]);
 }
 
 void Graphics::SetUpWindowDims(int& w, int& h) {
@@ -1602,16 +1632,15 @@ void Graphics::SetResolution(int w, int h, bool force) {
 }
 
 void Graphics::SetTargetMonitor(int targetMonitor) {
-    if (SDL_GetWindowDisplayIndex(sdl_window_) != targetMonitor) {
+    if (SDL_GetDisplayForWindow(sdl_window_) != SDLO_DisplayID(targetMonitor)) {
         if (currentFullscreenType == FullscreenMode::kFullscreen) {
-            SDL_SetWindowFullscreen(sdl_window_, SDL_FALSE);
+            SDL_SetWindowFullscreen(sdl_window_, false);
             SDL_SetWindowPosition(sdl_window_, SDL_WINDOWPOS_CENTERED_DISPLAY(targetMonitor), SDL_WINDOWPOS_CENTERED_DISPLAY(targetMonitor));
-            SDL_SetWindowFullscreen(sdl_window_, SDL_TRUE);
+            SDL_SetWindowFullscreen(sdl_window_, true);
         } else
             SDL_SetWindowPosition(sdl_window_, SDL_WINDOWPOS_CENTERED_DISPLAY(targetMonitor), SDL_WINDOWPOS_CENTERED_DISPLAY(targetMonitor));
 
-        SDL_DisplayMode displayMode;
-        SDL_GetDesktopDisplayMode(config_.target_monitor(), &displayMode);
+        SDL_DisplayMode displayMode = SDLO_GetDesktopDisplayMode(config_.target_monitor());
 
         if (window_dims[0] > displayMode.w || window_dims[1] > displayMode.h)
             SetResolution(displayMode.w, displayMode.h, true);
@@ -1620,7 +1649,7 @@ void Graphics::SetTargetMonitor(int targetMonitor) {
 
 void Graphics::CheckForWindowResize() {
     int test[2];
-    SDL_GL_GetDrawableSize(sdl_window_, &test[0], &test[1]);
+    SDLO_GL_GetDrawableSize(sdl_window_, &test[0], &test[1]);
     if (test[0] != window_dims[0] || test[1] != window_dims[1]) {
         SetResolution(test[0], test[1], true);
     }
@@ -1641,8 +1670,8 @@ void Graphics::SetFullscreen(FullscreenMode::Mode val) {
                 recenter = true;
             }
 
-            SDL_SetWindowFullscreen(sdl_window_, SDL_FALSE);
-            SDL_SetWindowBordered(sdl_window_, SDL_TRUE);
+            SDL_SetWindowFullscreen(sdl_window_, false);
+            SDL_SetWindowBordered(sdl_window_, true);
 #if PLATFORM_WINDOWS  // Following function added in SDL 2.0.5
             SDL_SetWindowResizable(sdl_window_, SDL_TRUE);
 #endif
@@ -1653,27 +1682,26 @@ void Graphics::SetFullscreen(FullscreenMode::Mode val) {
             int h = config_.screen_height();
             ResizeWindow(w, h);
 
-            SDL_SetWindowFullscreen(sdl_window_, SDL_WINDOW_FULLSCREEN);
+            SDL_SetWindowFullscreen(sdl_window_, true);
             break;
         }
         case FullscreenMode::kWindowed_borderless: {
-            SDL_SetWindowFullscreen(sdl_window_, SDL_WINDOW_BORDERLESS);
-            SDL_SetWindowBordered(sdl_window_, SDL_FALSE);
+            SDL_SetWindowFullscreen(sdl_window_, false);
+            SDL_SetWindowBordered(sdl_window_, false);
 #if PLATFORM_WINDOWS  // Following function added in SDL 2.0.5
-            SDL_SetWindowResizable(sdl_window_, SDL_FALSE);
+            SDL_SetWindowResizable(sdl_window_, false);
 #endif
             recenter = true;
             break;
         }
         case FullscreenMode::kFullscreen_borderless: {
-            SDL_SetWindowFullscreen(sdl_window_, SDL_WINDOW_BORDERLESS);
-            SDL_SetWindowBordered(sdl_window_, SDL_FALSE);
+            SDL_SetWindowFullscreen(sdl_window_, false);
+            SDL_SetWindowBordered(sdl_window_, false);
 #if PLATFORM_WINDOWS  // Following function added in SDL 2.0.5
-            SDL_SetWindowResizable(sdl_window_, SDL_FALSE);
+            SDL_SetWindowResizable(sdl_window_, false);
 #endif
 
-            SDL_DisplayMode displayMode;
-            SDL_GetDesktopDisplayMode(config_.target_monitor(), &displayMode);
+            SDL_DisplayMode displayMode = SDLO_GetDesktopDisplayMode(config_.target_monitor());
 
             ResizeWindow(displayMode.w, displayMode.h);  // Recenters window
             break;
@@ -1681,8 +1709,7 @@ void Graphics::SetFullscreen(FullscreenMode::Mode val) {
     }
 
     if (resize) {
-        SDL_DisplayMode displayMode;
-        SDL_GetDesktopDisplayMode(config_.target_monitor(), &displayMode);
+        SDL_DisplayMode displayMode = SDLO_GetDesktopDisplayMode(config_.target_monitor());
         SetResolution(displayMode.w / 2, displayMode.h / 2, true);
     } else {
         SetResolution(render_dims[0], render_dims[1], true);
@@ -1692,7 +1719,7 @@ void Graphics::SetFullscreen(FullscreenMode::Mode val) {
         SDL_SetWindowPosition(sdl_window_, SDL_WINDOWPOS_CENTERED_DISPLAY(config_.target_monitor()), SDL_WINDOWPOS_CENTERED_DISPLAY(config_.target_monitor()));
     }
 
-    SDL_GL_GetDrawableSize(sdl_window_, &window_dims[0], &window_dims[1]);
+    SDLO_GL_GetDrawableSize(sdl_window_, &window_dims[0], &window_dims[1]);
     currentFullscreenType = val;
 }
 

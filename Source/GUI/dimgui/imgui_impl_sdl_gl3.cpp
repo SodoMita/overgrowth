@@ -211,7 +211,7 @@ bool ImGui_ImplSdlGL3_ProcessEvent(SDL_Event* event) {
         }
         case SDL_KEYDOWN:
         case SDL_KEYUP: {
-            int key = KeyRemap(event->key.keysym.sym);
+            int key = KeyRemap(event->key.key);
             if (key >= 0 && key < 512) {
                 io.KeysDown[key] = (event->type == SDL_KEYDOWN);
             }
@@ -408,7 +408,7 @@ void ImGui_ImplSdlGL3_NewFrame(SDL_Window* window, bool ignore_mouse) {
     int w, h;
     int display_w, display_h;
     SDL_GetWindowSize(window, &w, &h);
-    SDL_GL_GetDrawableSize(window, &display_w, &display_h);
+    SDLO_GL_GetDrawableSize(window, &display_w, &display_h);
     io.DisplaySize = ImVec2((float)w, (float)h);
     io.DisplayFramebufferScale = ImVec2(w > 0 ? ((float)display_w / w) : 0, h > 0 ? ((float)display_h / h) : 0);
 
@@ -431,7 +431,7 @@ void ImGui_ImplSdlGL3_NewFrame(SDL_Window* window, bool ignore_mouse) {
     } else {
         // Setup inputs
         // (we already got mouse wheel, keyboard keys & characters from SDL_PollEvent())
-        int mx, my;
+        float mx, my;
         uint32_t mouseMask = SDL_GetMouseState(&mx, &my);
         if (SDL_GetWindowFlags(window) & SDL_WINDOW_MOUSE_FOCUS)
             io.MousePos = ImVec2((float)mx, (float)my);  // Mouse position, in pixels (set to -1,-1 if no mouse / on another screen, etc.)

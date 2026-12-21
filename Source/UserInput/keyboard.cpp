@@ -263,7 +263,7 @@ void Keyboard::handleKeyUp(SDL_Keysym the_key) {
 
 // Check if a key is pressed
 bool Keyboard::isKeycodeDown(SDL_Keycode which_key, const uint32_t kimf) const {
-    SDL_Scancode sc = SDL_GetScancodeFromKey(which_key);
+    SDL_Scancode sc = SDL_GetScancodeFromKey(which_key, NULL);
     if (kimf & input_mode) {
         switch (which_key) {
             case SDLK_CTRL:
@@ -344,7 +344,7 @@ bool Keyboard::isScancodeCombinationDown(int key_combo, SDL_Scancode which_key, 
 
 // Was the key pressed since we last checked?
 bool Keyboard::wasKeycodePressed(SDL_Keycode the_key, const uint32_t kimf) const {
-    SDL_Scancode sc = SDL_GetScancodeFromKey(the_key);
+    SDL_Scancode sc = SDL_GetScancodeFromKey(the_key, NULL);
     if (kimf & input_mode) {
         KeyStatusMap::const_iterator iter = keys.find(sc);
         if (iter != keys.end()) {
