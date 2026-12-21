@@ -169,3 +169,55 @@ block (84,144,113), plum jelly wall (137,74,109), cake ring (138,129,79).
 The `shaders.cpp: 912` note in §4 stays as a known-cosmetic warning; nothing in the engine
 tree was modified for this fix (the temporary `envobject.frag` probes were reverted; the
 tree is clean apart from untracked `Data/Temp/`).
+
+## 9. GTK 2 -> GTK 3 (2026-12-21)
+
+The only GTK user is the file chooser in `Source/Internal/dialogues.cpp`
+(`Dialog::readFile` / `Dialog::writeFile`), behind `Source/Wrappers/linux_gtk.h`.
+All of its calls still exist, undeprecated, in GTK 3.24, so the port is:
+
+* `Projects/CMakeLists.txt`: `PKG_CHECK_MODULES(GTK2 gtk+-2.0)` -> `gtk+-3.0`
+  (the `GTK2_*` variable names are kept so the `ADD_DEFINITIONS`, `INCLUDE_DIRECTORIES`
+  and `TARGET_LINK_LIBRARIES` uses are unchanged). The `FIND_PACKAGE(GTK2)` fallback
+  never worked against the sysroot and is now a `FATAL_ERROR` on missing pkg-config.
+* `dialogues.cpp`: `GTK_STOCK_*` buttons -> `"_Cancel"` / `"_Open"` / `"_Save"`
+  (stock items are deprecated in GTK 3); the extension list, which used to be parsed
+  and then ignored on Linux, becomes a `GtkFileFilter` plus an "All Files" entry; the
+  buffer-size check that was immediately overwritten by `err = NO_ERR` moves into
+  `CopyResultPath()` so `USER_BUFFER_TOO_SMALL` can actually be returned.
+* `linux_gtk.h`: comment only (`#include <gtk/gtk.h>` is the same header in GTK 3).
+
+Dependencies: `libgtk-3-dev` (instead of `libgtk2.0-dev`) pulls in cairo, pango,
+atk, gdk-pixbuf, epoxy, at-spi, fribidi, xkbcommon etc. — 314 packages / ~601 MiB
+installed vs 228 / 347 for GTK 2. The sysroot debs must come from the **host's**
+Debian release (trixie): unpacking bookworm's `libc6-dev` puts glibc 2.36 headers in
+front of the host's glibc 2.41, which fails with `stdlib.h:730: expected initializer
+before '__COLD'` under GCC 14.
+
+Runtime: GTK 3 aborts with `No GSettings schemas are installed on the system` unless
+compiled schemas are present. Fetch `gsettings-desktop-schemas` + `libglib2.0-bin` into
+the sysroot and run
+
+    LD_LIBRARY_PATH=<sysroot>/usr/lib/x86_64-linux-gnu \
+      <sysroot>/usr/bin/glib-compile-schemas \
+      --targetdir=<sysroot>/usr/share/glib-2.0/schemas \
+      <sysroot>/usr/share/glib-2.0/schemas
+
+then launch the engine with `GSETTINGS_SCHEMA_DIR=<sysroot>/usr/share/glib-2.0/schemas`.
+
+Verified with the engine's own object file (not a stand-in): `dialogues.cpp.o` compiles
+clean under `-Wall` against gtk+-3.0 3.24.49; `build/og/CMakeFiles/Overgrowth.dir/link.txt`
+now carries `-lgtk-3 -lgdk-3 -lpangocairo-1.0 -lpango-1.0 -lharfbuzz -latk-1.0 -lcairo-gobject
+-lcairo -lgdk_pixbuf-2.0 -lgio-2.0 -lgobject-2.0 -lglib-2.0` and no gtk2; a harness linked
+against that object plus `libOvergrowthCompat.a` / `libOvergrowthLogging.a` called
+`Dialog::readFile("xml", …)` and `Dialog::writeFile(…)` on Xvfb :77 — cancelling returned
+`NO_SELECTION` and accepting returned `NO_ERR` with the chosen path
+(`shots/gtk3_dialog.png`).
+
+GTK 4 was considered and rejected on the same tree: `gtk_dialog_run()` and
+`gtk_file_chooser_get_filename()` no longer exist there, `gtk_file_chooser_set_current_folder()`
+takes a `GFile*`, `gtk_window_destroy()` replaces `gtk_widget_destroy()`, and the modern
+replacement `GtkFileDialog` is async-only — which would force the 19 blocking `Dialog::`
+call sites (9 inside ImGui draw code) into a state machine. An ImGui-based picker has the
+same async problem plus a file-browser widget to write from scratch; it is the right move
+only if GTK is to be dropped entirely.

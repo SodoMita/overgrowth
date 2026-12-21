@@ -25,6 +25,7 @@
 #pragma GCC diagnostic ignored "-Wpedantic"
 #endif
 #ifdef PLATFORM_LINUX
+// Gtk 3 since the SDLop port (2026-12-20); was gtk+-2.0.
 #include <gtk/gtk.h>
 #endif
 #ifdef __GNUC__

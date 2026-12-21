@@ -260,14 +260,16 @@ IF(LINUX)
     # SDL2/SDL2_net; the compat include dir Source/Compat/sdlo maps the SDL2
     # header names. SDL_net is replaced by Source/Compat/sdlo/sdl_net_shim.c.
     # SDLop port (2026-12-20): FindGTK2 fails against the local sysroot (headers
-    # and libs live in different prefixes), so resolve gtk+-2.0 through
-    # pkg-config; that yields the same GTK2_* variables the rest of this file uses.
+    # and libs live in different prefixes), so resolve GTK through pkg-config;
+    # that yields the same GTK2_* variables the rest of this file uses.
+    # GTK 3 since 2026-12-20 (the only user is Source/Internal/dialogues.cpp's
+    # file chooser, whose GTK2 calls are all still present in GTK 3.24).
     FIND_PACKAGE(PkgConfig)
     IF(PKG_CONFIG_FOUND)
-        PKG_CHECK_MODULES(GTK2 gtk+-2.0)
-        MESSAGE(STATUS "GTK2 (pkg-config): found=${GTK2_FOUND}")
+        PKG_CHECK_MODULES(GTK2 gtk+-3.0)
+        MESSAGE(STATUS "GTK (pkg-config, gtk+-3.0): found=${GTK2_FOUND}")
     ELSE()
-        FIND_PACKAGE(GTK2)
+        MESSAGE(FATAL_ERROR "pkg-config is required to locate gtk+-3.0")
     ENDIF()
     SET(SDLOP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../sdlop" CACHE PATH "SDLop source root")
     SET(SDLOP_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../out/sdlop" CACHE PATH "SDLop build dir (libsdlop.a)")

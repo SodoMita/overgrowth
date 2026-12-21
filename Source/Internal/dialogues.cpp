@@ -126,6 +126,58 @@ static DialogErr FormatFullPath(wchar_t* buffer, int BUFFER_SIZE, const wchar_t*
 }
 #endif
 
+#if PLATFORM_UNIX && !defined(__APPLE__)
+// GTK 3 (2026-12-20): the file chooser is still a blocking API in GTK 3, so the
+// dialog can stay inline in Dialog::readFile/writeFile exactly as it was with
+// GTK 2.  The file types are now a GtkFileFilter; with GTK 2 the extension list
+// was parsed on Linux and then ignored.
+static void AddExtensionFilters(GtkFileChooser* chooser, const char* extension, int extension_count) {
+    if (extension == NULL || extension_count <= 0) {
+        return;
+    }
+
+    GtkFileFilter* filter = gtk_file_filter_new();
+    gtk_file_filter_set_name(filter, "Supported files");
+
+    // `extension` is a run of NUL-terminated entries, e.g. "xml" (count 1) or
+    // "tga\0png\0jpg\0dds" (count 4); extension_count is the entry count.
+    bool any = false;
+    const char* ext = extension;
+    for (int i = 0; i < extension_count && ext[0] != '\0'; ++i) {
+        char pattern[64];
+        snprintf(pattern, sizeof(pattern), "*.%s", (ext[0] == '.') ? ext + 1 : ext);
+        gtk_file_filter_add_pattern(filter, pattern);
+        any = true;
+        ext += strlen(ext) + 1;
+    }
+
+    if (any) {
+        gtk_file_chooser_add_filter(chooser, filter);
+    } else {
+        g_object_unref(filter);
+    }
+
+    GtkFileFilter* all = gtk_file_filter_new();
+    gtk_file_filter_set_name(all, "All Files");
+    gtk_file_filter_add_pattern(all, "*");
+    gtk_file_chooser_add_filter(chooser, all);
+}
+
+// Copy a chosen path into the caller's buffer.  The error stays USER_BUFFER_TOO_SMALL
+// if the path did not fit (the old code set it and then immediately clobbered it
+// with NO_ERR on the following line).
+static DialogErr CopyResultPath(const char* filename, char* path_buffer, int PATH_BUFFER_SIZE) {
+    if (filename == NULL) {
+        return NO_SELECTION;
+    }
+    int target_size = snprintf(path_buffer, PATH_BUFFER_SIZE, "%s", filename);
+    if (target_size < 0 || target_size >= PATH_BUFFER_SIZE) {
+        return USER_BUFFER_TOO_SMALL;
+    }
+    return NO_ERR;
+}
+#endif
+
 static bool has_valid_dialogues = false;
 void Dialog::Initialize() {
 #if PLATFORM_UNIX
@@ -150,29 +202,23 @@ DialogErr Dialog::readFile(const char* extension, int extension_count, const cha
 #if PLATFORM_UNIX
 #ifndef __APPLE__
 
-    GtkWidget* dialog;
     DialogErr err;
-    dialog = gtk_file_chooser_dialog_new("Open File",
-                                         NULL,
-                                         GTK_FILE_CHOOSER_ACTION_OPEN,
-                                         GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
-                                         GTK_STOCK_OPEN, GTK_RESPONSE_ACCEPT,
-                                         NULL);
+    GtkWidget* dialog = gtk_file_chooser_dialog_new("Open File",
+                                                    NULL,
+                                                    GTK_FILE_CHOOSER_ACTION_OPEN,
+                                                    "_Cancel", GTK_RESPONSE_CANCEL,
+                                                    "_Open", GTK_RESPONSE_ACCEPT,
+                                                    NULL);
+
+    AddExtensionFilters(GTK_FILE_CHOOSER(dialog), extension, extension_count);
 
     if (initial_dir) {
         gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(dialog), initial_dir);
     }
 
     if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
-        char* filename;
-        filename = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
-
-        int target_size = snprintf(path_buffer, PATH_BUFFER_SIZE, "%s", filename);
-        if ((int)strlen(path_buffer) < target_size) {
-            err = USER_BUFFER_TOO_SMALL;
-        }
-        err = NO_ERR;  // TODO: This clobbers the previous error. Should it be removed? Should it be placed before the if?
-
+        char* filename = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
+        err = CopyResultPath(filename, path_buffer, PATH_BUFFER_SIZE);
         g_free(filename);
     } else {
         err = NO_SELECTION;
@@ -287,41 +333,25 @@ DialogErr Dialog::writeFile(const char* extension, int extension_count, const ch
 
 #if PLATFORM_UNIX
 #ifndef __APPLE__
-    GtkWidget* dialog;
     DialogErr err;
+    GtkWidget* dialog = gtk_file_chooser_dialog_new("Save File",
+                                                    NULL,
+                                                    GTK_FILE_CHOOSER_ACTION_SAVE,
+                                                    "_Cancel", GTK_RESPONSE_CANCEL,
+                                                    "_Save", GTK_RESPONSE_ACCEPT,
+                                                    NULL);
 
-    dialog = gtk_file_chooser_dialog_new("Save File",
-                                         NULL,
-                                         GTK_FILE_CHOOSER_ACTION_SAVE,
-                                         GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
-                                         GTK_STOCK_SAVE, GTK_RESPONSE_ACCEPT,
-                                         NULL);
-
+    AddExtensionFilters(GTK_FILE_CHOOSER(dialog), extension, extension_count);
     gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(dialog), TRUE);
 
-    if (true)  // user_edited_a_new_document)
-    {
-        if (initial_dir) {
-            gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(dialog), initial_dir);
-        }
-
-        gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(dialog), "");
-    } else {
-        if (initial_dir) {
-            gtk_file_chooser_set_filename(GTK_FILE_CHOOSER(dialog), initial_dir);
-        }
+    if (initial_dir) {
+        gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(dialog), initial_dir);
     }
+    gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(dialog), "");
 
     if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
-        char* filename;
-        filename = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
-
-        int target_size = snprintf(path_buffer, PATH_BUFFER_SIZE, "%s", filename);
-        if ((int)strlen(path_buffer) < target_size) {
-            err = USER_BUFFER_TOO_SMALL;
-        }
-        err = NO_ERR;
-
+        char* filename = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
+        err = CopyResultPath(filename, path_buffer, PATH_BUFFER_SIZE);
         g_free(filename);
     } else {
         err = NO_SELECTION;
